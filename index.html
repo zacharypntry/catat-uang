@@ -156,6 +156,20 @@ body.gulir::before{opacity:1}
 .tx .cat{font-size:12.5px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .tx .amt{font-weight:700;font-size:14.5px;white-space:nowrap}
 .tx .amt.in{color:var(--in)} .tx .amt.out{color:var(--out)}
+.tagd{font-style:normal;font-size:10.5px;font-weight:700;padding:2px 7px;border-radius:999px;vertical-align:2px;margin-left:4px;
+  background:color-mix(in srgb,var(--a1) 16%,transparent);color:var(--a1)}
+.pilld{display:inline-block;font-size:11px;font-weight:700;padding:3px 8px;border-radius:999px;
+  background:color-mix(in srgb,var(--c-out) 16%,transparent);color:var(--out)}
+.pilld.ok{background:color-mix(in srgb,var(--c-in) 16%,transparent);color:var(--in)}
+.trip{display:flex;align-items:center;gap:12px;width:100%;text-align:left;padding:12px 0;border-top:1px solid var(--line);margin-top:10px}
+.trip:first-child{border-top:0}
+.trip .mid{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
+.trip .mid b{font-size:14.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.trip .mid span{font-size:12.5px;color:var(--muted)}
+.trip .end{display:flex;flex-direction:column;align-items:flex-end;gap:5px}
+.trip .end b{font-size:14.5px}
+.triptot{display:flex;flex-direction:column;gap:4px;margin:14px 0 16px}
+.triptot b{font-size:30px;font-weight:800;letter-spacing:-.02em}
 .tx .wait{font-size:11.5px;color:var(--muted);font-weight:600;text-align:right}
 .link{color:var(--a1);font-weight:700;font-size:13.5px;min-height:40px;padding:0 4px}
 
@@ -356,6 +370,11 @@ th{font-weight:600;color:var(--muted);border-top:0}
         <div class="mini"><div class="k"><span class="ic out"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M6 11l6-6 6 6"/></svg></span>Pengeluaran</div><div class="v num" id="heroOut">Rp 0</div></div>
       </div>
     </div>
+    <div class="card block" id="dinasCard" hidden>
+      <div class="row"><h2 class="title">Perjalanan dinas</h2><span class="sub" id="dinasSum"></span></div>
+      <p class="sub" style="margin-top:4px">Tidak dihitung di pengeluaran pribadi.</p>
+      <div id="dinasList"></div>
+    </div>
     <div class="card block" id="insightCard">
       <h2 class="title">Sekilas periode ini</h2>
       <div id="insights"></div>
@@ -485,6 +504,17 @@ th{font-weight:600;color:var(--muted);border-top:0}
 
 <!-- Lembar tambah / ubah transaksi -->
 <div class="scrim" id="scrim"></div>
+<div class="sheet" id="tripSheet" role="dialog" aria-modal="true" aria-labelledby="tTitle">
+  <div class="grab"></div>
+  <div class="row"><h2 id="tTitle">Perjalanan</h2><button class="x" id="tClose" aria-label="Tutup"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
+  <div class="triptot"><span class="sub">Total pengeluaran</span><b class="num" id="tTotal">Rp 0</b><span class="sub" id="tInfo"></span></div>
+  <button class="btn" id="tCair" type="button">Tandai sudah cair</button>
+  <div id="tList" style="margin-top:8px"></div>
+  <div class="btnrow" style="margin-top:16px">
+    <button class="btn ghost small" id="tGanti" type="button">Ganti nama</button>
+    <button class="btn ghost small" id="tHapus" type="button" hidden>Hapus perjalanan</button>
+  </div>
+</div>
 <div class="sheet" id="sheet" role="dialog" aria-modal="true" aria-labelledby="fTitle">
   <div class="grab"></div>
   <div class="row"><h2 id="fTitle">Tambah transaksi</h2><button class="x" id="fClose" aria-label="Tutup"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
@@ -515,6 +545,10 @@ th{font-weight:600;color:var(--muted);border-top:0}
       <button type="button" class="btn small" id="fNewCatAdd">Pakai</button>
     </div>
     <div class="err-text" id="fErrKategori" role="alert"></div>
+    <div id="fDinasBox">
+      <div class="field"><span id="fDinasLabel">Perjalanan dinas</span></div>
+      <div class="sug" id="fDinas" role="group" aria-labelledby="fDinasLabel" style="margin-top:0"></div>
+    </div>
     <div class="field"><span>Tanggal</span>
       <div class="daterow">
         <button type="button" class="chip" id="fToday">Hari ini</button>
