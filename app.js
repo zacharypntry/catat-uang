@@ -45,12 +45,14 @@ function prevRange(p, r, t) {
   const len = daysBetween(r.s, r.e) + 1;
   return { s: addDays(r.s, -len), e: addDays(r.s, -1) };
 }
+/* Pemasukan dihitung bersih setelah persepuluhan (Nominal di sheet tetap jumlah kotor) */
+const bersih = (x) => x.nominal - (x.persepuluhan || 0);
 function summarize(list, r) {
   const o = { masuk: 0, keluar: 0, saldo: 0, cat: {}, n: 0 };
   list.forEach((x) => {
     if (x.tanggal < r.s || x.tanggal > r.e) return;
     o.n++;
-    if (x.jenis === 'pemasukan') o.masuk += x.nominal;
+    if (x.jenis === 'pemasukan') o.masuk += bersih(x);
     else { o.keluar += x.nominal; o.cat[x.kategori] = (o.cat[x.kategori] || 0) + x.nominal; }
   });
   o.saldo = o.masuk - o.keluar;
@@ -146,7 +148,7 @@ function monthlyTotals(list, t, n) {
   list.forEach((x) => {
     const i = idx[x.tanggal.slice(0, 7)];
     if (i === undefined) return;
-    if (x.jenis === 'pemasukan') months[i].masuk += x.nominal; else months[i].keluar += x.nominal;
+    if (x.jenis === 'pemasukan') months[i].masuk += bersih(x); else months[i].keluar += x.nominal;
   });
   return months;
 }
@@ -164,7 +166,7 @@ const digits = (s) => String(s || '').replace(/\D/g, '').replace(/^0+/, '').slic
 const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
 if (typeof module !== 'undefined') {
-  module.exports = { iso, toDate, addDays, daysBetween, rp, rpShort, periodRange, prevRange, summarize, buildInsights,
+  module.exports = { bersih, iso, toDate, addDays, daysBetween, rp, rpShort, periodRange, prevRange, summarize, buildInsights,
     catStats, suggest, canonCat, sortTx, filterTx, monthlyTotals, dailyTotals, digits, esc, tglPanjang };
 }
 
@@ -464,7 +466,7 @@ if (typeof document !== 'undefined') (function () {
   /* ---------- Potongan tampilan ---------- */
   function txRow(x, showDate) {
     const masuk = x.jenis === 'pemasukan';
-    const sub = [showDate ? tglPendek(x.tanggal) : '', x.catatan].filter(Boolean).join(', ');
+    const sub = [showDate ? tglPendek(x.tanggal) : '', x.persepuluhan ? 'persepuluhan ' + rp(x.persepuluhan) : '', x.catatan].filter(Boolean).join(', ');
     return '<button class="tx" data-id="' + esc(x.id) + '">' +
       '<span class="ic ' + (masuk ? 'in' : 'out') + '">' + (masuk ? I.in : I.out) + '</span>' +
       '<span class="mid"><div class="kat">' + esc(x.kategori) + (x.dinas ? ' <i class="tagd">Dinas</i>' : '') + '</div>' + (sub ? '<div class="cat">' + esc(sub) + '</div>' : '') + '</span>' +
@@ -523,7 +525,7 @@ if (typeof document !== 'undefined') (function () {
     }
     let html = '', lastDay = '';
     const dayNet = {};
-    rows.forEach((x) => { dayNet[x.tanggal] = (dayNet[x.tanggal] || 0) + (x.jenis === 'pemasukan' ? x.nominal : -x.nominal); });
+    rows.forEach((x) => { dayNet[x.tanggal] = (dayNet[x.tanggal] || 0) + (x.jenis === 'pemasukan' ? bersih(x) : -x.nominal); });
     rows.slice(0, f.limit).forEach((x) => {
       if (x.tanggal !== lastDay) {
         lastDay = x.tanggal;
@@ -589,7 +591,7 @@ if (typeof document !== 'undefined') (function () {
     /* Donat: semua kategori bila ≤ 6; lebih dari itu 5 terbesar + Lainnya (rinciannya tetap di daftar) */
     const jn = S.donutJenis, masuk = jn === 'pemasukan';
     const catObj = {}; let total = 0;
-    list.forEach((x) => { if (x.jenis === jn && x.tanggal >= r.s && x.tanggal <= r.e) { catObj[x.kategori] = (catObj[x.kategori] || 0) + x.nominal; total += x.nominal; } });
+    list.forEach((x) => { if (x.jenis === jn && x.tanggal >= r.s && x.tanggal <= r.e) { catObj[x.kategori] = (catObj[x.kategori] || 0) + bersih(x); total += bersih(x); } });
     const cats = sortedCats(catObj);
     $('aDonutJenis').querySelectorAll('button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.v === jn)));
     $('donutTitle').textContent = (masuk ? 'Pemasukan' : 'Pengeluaran') + ' per kategori';
@@ -728,7 +730,7 @@ if (typeof document !== 'undefined') (function () {
     }
   };
 
-  const VERSI_APP = '1.9';
+  const VERSI_APP = '1.10';
   function renderAtur() {
     $('sVersi').textContent = 'Versi aplikasi ' + VERSI_APP + ', pembaca struk ' + (window.Struk ? window.Struk.VERSI || 1 : '-') + '.';
     renderKatAdmin();
@@ -921,6 +923,7 @@ if (typeof document !== 'undefined') (function () {
     S.formJenis = j;
     $('fJenis').querySelectorAll('button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.v === j)));
     renderSug(); renderFormDinas();
+    $('fPotongBox').hidden = j !== 'pemasukan'; infoPotong();
   }
   function renderSug() {
     const names = urutKat(S.formJenis);
@@ -980,6 +983,7 @@ if (typeof document !== 'undefined') (function () {
     $('fTitle').textContent = x ? 'Ubah transaksi' : 'Tambah transaksi';
     $('fNominal').value = x ? Number(x.nominal).toLocaleString('id-ID') : '';
     S.formKat = x ? x.kategori : ''; S.formKatBaru = []; S.formDinas = x ? (x.dinas || '') : '';
+    $('fPotong').checked = x ? x.persepuluhan > 0 : store.get('cu_potong', false);
     $('fNewCat').hidden = true; $('fKategoriBaru').value = '';
     $('fCatatan').value = x ? (x.catatan || '') : '';
     $('fDelete').hidden = !x;
@@ -1007,8 +1011,14 @@ if (typeof document !== 'undefined') (function () {
     disentuh.add('nominal');
     const d = digits(e.target.value);
     e.target.value = d ? Number(d).toLocaleString('id-ID') : '';
-    clearErrors();
+    clearErrors(); infoPotong();
   };
+  function infoPotong() {
+    const n = Number(digits($('fNominal').value)) || 0;
+    $('fPotongInfo').textContent = $('fPotong').checked && n
+      ? 'Persepuluhan ' + rp(Math.round(n / 10)) + ', diterima ' + rp(n - Math.round(n / 10)) : 'Nominal yang diisi adalah jumlah sebelum dipotong.';
+  }
+  $('fPotong').onchange = () => { store.set('cu_potong', $('fPotong').checked); infoPotong(); };
   $('fNominal').onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); $('fNominal').blur(); } };
   $('fKategoriBaru').oninput = () => { $('fErrKategori').textContent = ''; };
   $('fKategoriBaru').onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); pakaiKatBaru(); } };
@@ -1134,7 +1144,9 @@ if (typeof document !== 'undefined') (function () {
     if (bad) return;
     const item = { jenis: S.formJenis, tanggal: tanggal, nominal: nominal,
       kategori: bakuKat(S.formJenis, kategoriRaw), catatan: $('fCatatan').value.trim(),
-      dinas: S.formJenis === 'pengeluaran' ? S.formDinas : '' };
+      dinas: S.formJenis === 'pengeluaran' ? S.formDinas : '',
+      potong: S.formJenis === 'pemasukan' && $('fPotong').checked };
+    item.persepuluhan = item.potong ? Math.round(nominal / 10) : 0;
     tambahKatLokal(item.jenis, item.kategori);
     if (item.dinas && !S.dinas.some((d) => samaKat(d.nama, item.dinas))) S.dinas = S.dinas.concat([{ nama: item.dinas, cair: false }]);
 

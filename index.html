@@ -290,6 +290,9 @@ th{font-weight:600;color:var(--muted);border-top:0}
 .newcat .input{flex:1;min-width:0}
 .tog{display:flex;align-items:center;gap:12px;margin-top:14px;font-size:15px;font-weight:500;cursor:pointer}
 .tog input{width:22px;height:22px;margin:0;flex:none;accent-color:var(--a1)}
+.tog.potong{margin-top:12px;align-items:flex-start}
+.tog.potong input{margin-top:2px}
+.tog small{display:block;font-size:12.5px;font-weight:500;color:var(--muted);margin-top:2px}
 .jamrow{display:flex;align-items:center;gap:8px;margin-top:12px;font-size:15px;font-weight:500}
 .jamrow .input{width:auto;min-width:84px;flex:none}
 .jamrow[aria-disabled="true"]{opacity:.45}
@@ -538,6 +541,7 @@ th{font-weight:600;color:var(--muted);border-top:0}
     </div>
     <label class="amount" id="fAmtBox"><span>Rp</span><input id="fNominal" class="num" inputmode="numeric" autocomplete="off" placeholder="0" aria-label="Nominal" enterkeyhint="next"></label>
     <div class="err-text" id="fErrNominal" role="alert"></div>
+    <label class="tog potong" id="fPotongBox" hidden><input type="checkbox" id="fPotong"><span>Potong persepuluhan 10%<small id="fPotongInfo"></small></span></label>
     <div class="field"><div class="labelrow"><span id="fKatLabel">Kategori</span><button type="button" class="link small" id="fKelola">Kelola kategori</button></div></div>
     <div class="sug" id="fSug" role="group" aria-labelledby="fKatLabel" style="margin-top:0"></div>
     <div class="newcat" id="fNewCat" hidden>
