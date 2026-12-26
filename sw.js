@@ -2,7 +2,8 @@
    1. File aplikasi selalu diambil versi terbarunya dari internet; salinan tersimpan dipakai saat offline/lambat.
    2. Menerima bukti transaksi yang dibagikan dari aplikasi bank (menu "Bagikan").
    Data transaksi TIDAK lewat sini; itu langsung ke Google Apps Script. */
-const VERSI = 'catat-uang-v20';
+const VERSI = 'catat-uang-v26';
+const PUSTAKA = 'arta-pustaka'; // grafik, font, pembaca struk: tidak ikut terhapus saat aplikasi diperbarui
 const KIRIMAN = 'catat-uang-kiriman';
 const INTI = ['./', './index.html', './app.js', './struk.js', './manifest.json', './icon-192.png', './icon-512.png'];
 const BATAS_TUNGGU = 1500; // ms; lebih lama dari ini, pakai salinan tersimpan dulu
@@ -19,7 +20,7 @@ self.addEventListener('install', (e) => {
 self.addEventListener('activate', (e) => {
   e.waitUntil(
     caches.keys()
-      .then((keys) => Promise.all(keys.filter((k) => k !== VERSI && k !== KIRIMAN).map((k) => caches.delete(k))))
+      .then((keys) => Promise.all(keys.filter((k) => k !== VERSI && k !== KIRIMAN && k !== PUSTAKA).map((k) => caches.delete(k))))
       .then(() => self.clients.claim())
   );
 });
@@ -56,7 +57,7 @@ async function internetDulu(url) {
 
 /* Pustaka dari CDN (nama berversi, isinya tidak berubah): salinan tersimpan dulu */
 async function simpananDulu(req) {
-  const cache = await caches.open(VERSI);
+  const cache = await caches.open(PUSTAKA);
   const tersimpan = await cache.match(req);
   if (tersimpan) return tersimpan;
   const res = await fetch(req);

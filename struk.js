@@ -26,8 +26,10 @@
   function rapikan(teks) {
     return String(teks || '')
       .replace(/\r/g, '')
-      .replace(/(\d)\s*([.,])\s*(?=\d{3}\b)/g, '$1$2')
-      .replace(/\b(r ?p|bp|idr)\s*[.:]?\s*(?=[\dOo])/gi, 'Rp ')
+      .replace(/(\d)[.,]{2,}(?=\d)/g, '$1.')
+      .replace(/(\d)[ \t]*([.,])[ \t]*(?=\d{3}\b)/g, '$1$2')
+      .replace(/\b(r ?p|bp|idr)\s*[.:\-]?\s*(?=[\dOo])/gi, 'Rp ')
+      .replace(/\bt[o0][tr][ae][l1i]\b/gi, 'TOTAL') // "Toral"
       .split('\n').map((l) => l.replace(/[ \t]+/g, ' ').trim()).filter(Boolean);
   }
 
@@ -43,7 +45,7 @@
       RE_UANG.lastIndex = 0;
       while ((m = RE_UANG.exec(l))) temuan.push(m[1]);
       // Angka tanpa "Rp" hanya dihitung bila barisnya berlabel jumlah/total
-      const RE_LBL = /total|jumlah|nominal|amount|nilai|bayar/i;
+      const RE_LBL = /total|jumlah|nominal|amount|nilai|bayar|tarif|tagihan/i;
       // ... atau angkanya sendirian di bawah baris label ("Total Transaksi" / "50.000")
       if (!temuan.length && (RE_LBL.test(l) || (huruf(l) < 3 && i > 0 && RE_LBL.test(baris[i - 1])))) {
         RE_ANGKA_LABEL.lastIndex = 0;
@@ -54,23 +56,78 @@
         if (!(nilai > 0) || nilai > 1e12) return;
         let konteks = l.replace(/Rp [\d.,OoIl]+/g, ' ');
         const sendirian = huruf(konteks) < 3;
-        if (sendirian && i > 0) konteks = baris[i - 1];
+        // "TOTAL 72.500" lalu "100.000" di bawahnya: itu uang tunai, bukan total
+        const milikAtas = sendirian && i > 0 && !/\d[.,]\d{3}/.test(baris[i - 1]);
+        if (milikAtas) konteks = baris[i - 1];
         const k = konteks.toLowerCase();
         let skor = 0;
-        if (/total|grand total/.test(k)) skor += 50;
+        if (/total/.test(k)) skor += 50;
+        // Struk kertas: "GRAND TOTAL" di bawah "TOTAL" sebelum pajak; "Total Part" + "Total Jasa" hanya bagian
+        if (/grand|total ?(?:bayar|belanja|due|amount|pembayaran|tagihan|harga|biaya|transaksi)/.test(k)) skor += 15;
+        if (/total ?(?:part|jasa|menu|barang|produk|qty|pcs)/.test(k)) skor -= 40;
+        if (/tarif|tagihan/.test(k)) skor += 30;
+        if (/liter|volume/.test(k)) skor -= 60;
+        if (/po?lisi|no\.? ?pol\b/.test(k)) skor -= 100;
         if (/jumlah|nominal|amount|nilai|bayar|dibayar|transfer|pembayaran|menerima|diterima/.test(k)) skor += 30;
         if (/biaya|admin|fee|pajak|tax|tip|ppn|service/.test(k) && !/total/.test(k)) skor -= 40;
         // Struk kertas: "TOTAL DISKON", "Subtotal", "TUNAI 100.000 / KEMBALI", "TOTAL ITEM : 8"
         if (/diskon|discount|cashback|potongan|promo|hemat/.test(k)) skor -= 60;
-        if (/sub ?total/.test(k)) skor -= 15;
+        if (/sub.?total|sales total/.test(k)) skor -= 15;
+        if (/total.*incl/.test(k)) skor += 15;
         if (/kembali|kembalian|change|\bitem\b|\bqty\b/.test(k)) skor -= 100;
         if (/saldo|balance|limit|poin|point|sisa|available/.test(k)) skor -= 100;
-        if (sendirian && huruf(l) < 3) skor += 20; // angka besar sendirian (gaya QRIS / e-wallet)
+        if (sendirian && huruf(l) < 3 && (milikAtas || i === 0 || !/total/i.test(baris[i - 1]))) skor += 20; // angka besar sendirian (gaya QRIS / e-wallet)
         kandidat.push({ nilai, skor, i });
       });
     });
     kandidat.sort((a, b) => b.skor - a.skor || a.i - b.i);
     return kandidat.length && kandidat[0].skor > -50 ? kandidat[0].nilai : 0;
+  }
+
+  /* Struk kertas: cocokkan total dengan angka lain di struk (tunai - kembali, kartu/QRIS, subtotal + pajak,
+     jumlah barang). Angka 0 pada kertas termal sering terbaca 8/6/9; hitungan ini memperbaikinya.
+     Hasil: { nilai, yakin } */
+  const RE_ANGKA_AKHIR = /(-?)\(?(?:Rp )?(-?)(\d{1,3}(?:[.,]\d{3})+(?:[.,]\d{1,2})?|\d{4,8})\)?$/;
+  function cekHitung(baris, total) {
+    let sub = 0, tunai = 0, kembali = 0, non = 0, biaya = 0, diskon = 0, bulat = 0, barang = 0, lewatTotal = false;
+    baris.forEach((asli, i) => {
+      const kata = asli.split(' ');
+      while (kata.length > 1 && !/\d{3}/.test(kata[kata.length - 1]) && kata[kata.length - 1].length <= 4) kata.pop();
+      const l = kata.join(' ').replace(/[^\d)]$/, ''); // coretan di ujung baris: "9,500 laa", "172,600 |"
+      const m = l.match(RE_ANGKA_AKHIR);
+      if (!m) return;
+      const v = keAngka(m[3]);
+      let k = l.slice(0, m.index).toLowerCase();
+      if (huruf(k) < 2 && i > 0 && !/\d{3}$/.test(baris[i - 1])) k = baris[i - 1].toLowerCase();
+      if (/dpp|incl|termasuk|saved|\bppn\b|npwp|saldo|\bno\b|telp|\bref\b|liter/.test(k)) return;
+      if (/kembali|change/.test(k)) kembali = v;
+      else if (/non ?tunai|debit|kredit|\bcard\b|kartu|\becr\b|\bq?r[i1l]s\b|gopay|\bovo\b|shopee|\bdana\b/.test(k)) non = v;
+      else if (/tunai|\bcash\b|^bayar|uang/.test(k)) tunai = v;
+      else if (/round|pembulatan/.test(k)) bulat += (m[1] || m[2]) ? -v : v;
+      else if (/dis[ck]|hemat|potongan|voucher|promo/.test(k)) diskon += v;
+      else if (/sub.?t(?:o?t|l)|sales total|harga jual/.test(k)) { sub = v; lewatTotal = true; }
+      else if (/total|jumlah/.test(k)) lewatTotal = true;
+      else if (/\bsvc|serv[ic]|\bpb ?[1il]\b|\btax|pajak/.test(k) && !/jasa/.test(k)) biaya += v;
+      else if (!lewatTotal && huruf(k) >= 3 && !/tarif|tagihan|biaya|harga/.test(k)) barang += v;
+    });
+    // Pembulatan kecil ("-57") tidak punya pemisah ribuan
+    baris.forEach((l) => { const m = l.match(/(?:round\w*|pembulatan)\D*?(-?)(\d{1,3})$/i); if (m) bulat += m[1] ? -m[2] : +m[2]; });
+    const kas = tunai > kembali && kembali ? tunai - kembali : 0;
+    const hitung = [sub, barang].filter(Boolean).map((x) => x + biaya - diskon + bulat);
+    const h = [kas, non].concat(hitung).filter((x) => x > 0);
+    if (h.includes(total)) return { nilai: total, yakin: true };
+    // Subtotal dan jumlah barang bukan dua bukti terpisah: keduanya salah bila baris pajak tak terbaca
+    const seragam = kas && (kas === non || hitung.includes(kas)) ? kas : non && hitung.includes(non) ? non : 0;
+    // Selisihnya hanya digit yang sering tertukar -> pakai hasil hitungan
+    const mirip = (a, b) => {
+      a = String(a); b = String(b);
+      return a.length === b.length && [...a].every((c, i) => c === b[i] || /^(?:[0689]{2}|[17]{2}|[38]{2}|[56]{2}|[58]{2})$/.test(c + b[i]));
+    };
+    const serupa = total && h.find((x) => mirip(x, total) && (x === kas || (x % 100 === 0 && total % 100 !== 0)));
+    if (seragam) return { nilai: seragam, yakin: true };
+    if (serupa) return { nilai: serupa, yakin: true };
+    if (!total && h.length) return { nilai: h[0], yakin: false };
+    return { nilai: total, yakin: false };
   }
 
   function cariTanggal(teks, hariIni) {
@@ -79,6 +136,9 @@
     const tambah = (d, b, th, pos) => {
       d = +d; b = +b; th = +th;
       if (th < 100) th += 2000;
+      if (th >= 2600) th = +hariIni.slice(0, 4); // "2826": tahunnya salah baca
+      if (d >= 60) d %= 10; // "87-12-26": angka 0 terbaca 8/6/9
+      if (b >= 60) b %= 10;
       if (b < 1 || b > 12 || d < 1 || d > 31 || th < 2000 || th > 2099) return;
       const tgl = new Date(th, b - 1, d);
       if (tgl.getMonth() !== b - 1) return;
@@ -93,7 +153,7 @@
     while ((m = reC.exec(t))) tambah(m[3], m[2], m[1], m.index);
     const reD = /\b(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4}|\d{2})\b/g;
     while ((m = reD.exec(t))) tambah(m[1], m[2], m[3], m.index);
-    const reE = /\b(\d{1,2})\.(\d{1,2})\.(\d{4})\b/g;
+    const reE = /(?<![\d.])(\d{1,2}(?=\.\d{1,2}\.\d{4})|\d{2})\.(\d{1,2}(?=\.\d{4})|\d{2})\.(\d{4}|\d{2})(?![\d.])/g;
     while ((m = reE.exec(t))) tambah(m[1], m[2], m[3], m.index);
     // "18/11 15:30:22" tanpa tahun (mis. m-BCA): tahun ini, atau tahun lalu bila jadinya di masa depan
     const reF = /\b(\d{1,2})\/(\d{1,2})(?![\/\-]?\d)\s+\d{1,2}[:.]\d{2}/g;
@@ -125,7 +185,7 @@
       .replace(/\b(?:bank|rek(?:ening)?|a\/n|an\.?)\b\s*$/i, '')
       .replace(/[|•·]+/g, ' ')
       .replace(/\s+-\s*$/, '')
-      .replace(/^[\s:\-–]+|[\s:\-–,.]+$/g, '')
+      .replace(/^[\s:\-–—]+|[\s:\-–—,.]+$/g, '')
       .replace(/\s+/g, ' ').trim();
     if (huruf(s) < 2) return '';
     if (s === s.toUpperCase() && s.length > 3) {
@@ -135,16 +195,28 @@
     return s.slice(0, 40);
   }
 
+  // Kalimat keterangan, bukan nama: "Penerima setelah transaksi berhasil..."
+  const RE_BUKAN_NAMA = /^(?:setelah|sebelum|akan|sudah|telah|belum|yang|dan|atau|jika|bila|untuk|dengan|dalam|pada|oleh|adalah|tidak|dapat|bisa|harus)\b/i;
+  /* blu: nama sendiri / "bluAccount" / nama penerima. Ikon di kiri nama terbaca sebagai 1–2 huruf nyasar ("B", "mn") */
+  function pihakBlu(baris) {
+    const i = baris.findIndex((l) => /\bb[il1]u ?acc?ount\b/i.test(l));
+    if (i < 0) return '';
+    const l = (baris[i + 1] || '').replace(/^\W+bca\s+/i, '').replace(/^\W*(?:[A-Za-z]|[a-z]{2})\W*\s+(?=\w)/, '');
+    return /^(?:tgl|tanggal|tipe|no\.?|lokasi)\b/i.test(l) ? '' : bersihkanNama(l);
+  }
   function cariPihak(baris, masuk) {
+    const blu = masuk ? '' : pihakBlu(baris);
+    if (blu) return blu;
     const label = masuk ? RE_LABEL_MASUK : RE_LABEL_KELUAR;
     for (let i = 0; i < baris.length; i++) {
       const l = baris[i];
       if (!label.test(l)) continue;
       let nilai = bersihkanNama(l.replace(label, ''));
+      if (RE_BUKAN_NAMA.test(nilai)) continue;
       if (!nilai && baris[i + 1] && !RE_LABEL_APAPUN.test(baris[i + 1]) && !/Rp \d/.test(baris[i + 1])) {
         nilai = bersihkanNama(baris[i + 1]);
       }
-      if (nilai) return nilai;
+      if (nilai && !RE_BUKAN_NAMA.test(nilai)) return nilai;
     }
     // Tanpa label (gaya blu, kartu debit): nama tepat di atas baris kartu/rekening. Ambil yang terakhir
     // (yang pertama biasanya pemilik rekening sendiri).
@@ -152,7 +224,7 @@
     let calon = '';
     for (let i = 1; i < baris.length; i++) {
       if (!RE_KARTU.test(baris[i]) || RE_LABEL_APAPUN.test(baris[i - 1]) || /Rp \d/.test(baris[i - 1])) continue;
-      const n = bersihkanNama(baris[i - 1].replace(/^[^A-Za-z0-9]*[A-Z]\s+(?=[A-Z][a-z])/, ''));
+      const n = bersihkanNama(baris[i - 1].replace(/^[^A-Za-z0-9]*[A-Z]\s+(?=[A-Z][A-Za-z]{2})/, ''));
       if (n) calon = n;
     }
     if (calon) return calon;
@@ -173,33 +245,44 @@
     return '';
   }
 
+  // Bukan nama toko: alamat, judul struk, data kasir
+  const RE_BUKAN_TOKO = /\d{3}|\d{1,2}[\/:.\-]\d{2}|^(?:jl|jln|in|jalan|npwp|telp|tgl|tanggal|date|waktu|no|nota|bon|kasir|cashier|struk|kwitansi|receipt|bill|invoice|guest|customer|pembayaran|total|table|meja|room|shift|cabang|mall?|stasiun|pasar|gedung|gerbang|masuk|call|cetak|selamat|nama|idpel|taxi|lebih)\b|\b(?:jl|jalan|tower|apart\w*|kota|city|squ?are|sguare|blok|ruko|lantai|lt|raya|mall|plaza|stasiun|kav)\b|^(?:bca|mandiri|bri|bni|bsi|cimb|cimb niaga|permata|danamon|debit.*|qris)$/i;
+  /* Nama toko di struk kertas: baris atas pertama yang bukan alamat. */
+  function namaToko(baris) {
+    const semua = baris.join('\n');
+    // Harga BBM / tagihan listrik: nama di struknya sering hanya nomor SPBU atau tidak ada
+    if (/\bspbu\b|pertama(?:x|k)|pertalite|\bbbm\b|pertamina/i.test(semua)) return 'SPBU ' + (/shell/i.test(semua) ? 'Shell' : /\bvivo\b/i.test(semua) ? 'Vivo' : 'Pertamina');
+    if (/\bpln\b|idpel|stroom|jml kwh/i.test(semua)) return '';
+    // Logo sering terbaca acak: utamakan baris yang namanya muncul lagi di struk (mis. akun media sosial)
+    const rapat = (x) => x.toLowerCase().replace(/[^a-z]/g, '');
+    const isi = rapat(semua);
+    const calon = baris.slice(0, 5).map((l, i) => {
+      const r = rapat(l);
+      const kata = Math.max.apply(null, l.split(/\s+/).map((w) => w.replace(/[^a-z]/gi, '').length));
+      const ulang = r.length >= 5 && isi.indexOf(r) !== isi.lastIndexOf(r) ? 10 : 0;
+      return { l, skor: Math.min(kata, 6) + ulang - i * 2, ok: kata >= 3 && huruf(l) >= 4 && huruf(l) >= l.replace(/\s/g, '').length * 0.7 && !RE_BUKAN_TOKO.test(l.replace(/^[^a-z\d]+/i, '')) };
+    }).filter((x) => x.ok);
+    if (!calon.length) return '';
+    const nama = calon.reduce((m, x) => (x.skor > m.skor ? x : m)).l;
+    // Kepala struk terpotong OCR ("otivat ion Coffee"), versi utuhnya di bawah ("Motivationcoffee.id")
+    const r = rapat(nama);
+    const utuh = r.length >= 5 && semua.split(/\s+/).map((w) => w.replace(/\.(id|com|co)$/i, '')).find((w) => {
+      const rw = rapat(w); return rw !== r && rw.indexOf(r) !== -1 && rw.length <= r.length + 3;
+    });
+    return bersihkanNama(utuh ? utuh.replace(/[^a-z]/gi, '').replace(/^./, (c) => c.toUpperCase()) : nama);
+  }
+
   /** teks hasil pemindaian -> { nominal, tanggal, jenis, pihak, catatan } */
   function uraiStruk(teks, hariIni) {
     const baris = rapikan(teks);
     const semua = baris.join('\n');
     const masuk = /dana masuk|uang masuk|transfer masuk|(?:kamu|anda|telah)\s+menerima|diterima dari|received from|incoming transfer|money received/i.test(semua);
-    let pihak = cariPihak(baris, masuk);
-    // Struk kertas toko/restoran: nama toko biasanya baris pertama yang berisi kata
-    const kertas = /tunai|kembali|subtotal|kasir|terima ?kasih|harga jual|\bmeja\b|\bppn\b/i.test(semua);
-    if (!pihak && kertas) {
-      // Logo sering terbaca acak: utamakan baris yang namanya muncul lagi di struk (mis. akun media sosial)
-      const rapat = (x) => x.toLowerCase().replace(/[^a-z]/g, '');
-      const isi = rapat(semua);
-      const skor = (l) => {
-        const r = rapat(l);
-        const ulang = r.length >= 5 && isi.indexOf(r) !== isi.lastIndexOf(r) ? 10 : 0;
-        return Math.max.apply(null, l.split(/\s+/).map((w) => w.replace(/[^a-z]/gi, '').length)) + ulang;
-      };
-      const calon = baris.slice(0, 4).filter((l) => huruf(l) >= 4 &&
-        !/\d{3}|^(jl|jalan|npwp|telp|tgl)\b|\b(jl|jalan|tower|apart\w*|kota|blok|ruko|lantai)\b/i.test(l));
-      const nama = calon.reduce((m, l) => (!m || skor(l) > skor(m) ? l : m), '');
-      // Kepala struk terpotong OCR ("otivat ion Coffee"), versi utuhnya di bawah ("Motivationcoffee.id")
-      const r = rapat(nama);
-      const utuh = r.length >= 5 && semua.split(/\s+/).map((w) => w.replace(/\.(id|com|co)$/i, '')).find((w) => {
-        const rw = rapat(w); return rw !== r && rw.indexOf(r) !== -1 && rw.length <= r.length + 3;
-      });
-      if (nama) pihak = bersihkanNama(utuh ? utuh.replace(/[^a-z]/gi, '').replace(/^./, (c) => c.toUpperCase()) : nama);
-    }
+    // Bukti dari aplikasi bank/dompet digital, bukan struk kertas
+    const aplikasi = /bca ?digital|b[il1]u ?acc?ount|berhasil|sukses|transfer|top ?up|rekening|virtual account|mobile banking/i.test(semua);
+    const kertas = !/bca ?digital/i.test(semua) && /tunai|kembali|sub.?t(?:o?t|l)|kasir|cashier|terima ?kasih|thank you|harga jual|\bmeja\b|\btable\b|\bppn\b|\bnpwp\b|\bpb1\b|grand total|total (?:due|item|belanja)|\bchange\b|\bnota\b|kwitansi|po?lisi|spbu|liter|gerbang|\bgol\b|terminal|customer copy|\bresi\b|\btaxi\b|studio|\broom\b|\blunas\b|jumlah bayar|golongan|\btrx\b|dine in|tanda terima|\btelp\b|^jl\b|selamat/im.test(semua);
+    let pihak = kertas && !aplikasi && !masuk ? namaToko(baris) : '';
+    if (!pihak) pihak = cariPihak(baris, masuk);
+    if (!pihak && (kertas || !aplikasi) && !masuk) pihak = namaToko(baris);
     const berita = cariBerita(baris);
     const qris = /\b[qgo0]r[i1l]s\b/i.test(semua); // "GRIS"/"0RIS": salah baca umum untuk QRIS
     const transfer = /transfer|pindah dana|kirim uang/i.test(semua);
@@ -207,14 +290,18 @@
     if (pihak) catatan = masuk ? 'Dari ' + pihak : qris ? 'QRIS ' + pihak : transfer ? 'Transfer ke ' + pihak : pihak;
     else if (qris) catatan = 'Pembayaran QRIS';
     else {
-      const jenisBayar = [[/token listrik|listrik prabayar|\bpln\b/i, 'Token listrik PLN'], [/pulsa|paket data|kuota/i, 'Pulsa/paket data'],
+      const jenisBayar = [[/tagihan listrik|tag pln|idpel/i, 'Tagihan listrik PLN'], [/token|stroom|prabayar|\bpln\b/i, 'Token listrik PLN'], [/pulsa|paket data|kuota/i, 'Pulsa/paket data'],
         [/top ?up|isi saldo/i, 'Top up saldo'], [/bpjs/i, 'BPJS'], [/virtual account/i, 'Pembayaran virtual account']]
         .find((j) => j[0].test(semua));
       if (jenisBayar) catatan = jenisBayar[1];
     }
     if (berita && berita.toLowerCase() !== pihak.toLowerCase()) catatan += (catatan ? ' (' + berita + ')' : berita);
+    let nominal = cariNominal(baris), yakin = true;
+    if (!aplikasi) ({ nilai: nominal, yakin } = cekHitung(baris, nominal));
+    if (kertas && nominal < 500) nominal = 0; // "38" dari "38.000" yang terpotong
     return {
-      nominal: cariNominal(baris),
+      nominal,
+      yakin, // false: struk kertas yang totalnya tidak bisa dicocokkan dengan angka lain
       tanggal: cariTanggal(semua, hariIni),
       jenis: masuk ? 'pemasukan' : 'pengeluaran',
       pihak: pihak,
@@ -268,8 +355,44 @@
     return pekerja;
   }
 
+  /* Ambang pemisah terang/gelap terbaik dari sebaran kecerahan (metode Otsu) */
+  function otsu(hist, n) {
+    let jumlah = 0, wB = 0, sB = 0, maks = 0, t = 130;
+    hist.forEach((v, i) => { jumlah += i * v; });
+    for (let i = 0; i < 256; i++) {
+      wB += hist[i]; if (!wB) continue;
+      if (wB === n) break;
+      sB += i * hist[i];
+      const beda = sB / wB - (jumlah - sB) / (n - wB), v = wB * (n - wB) * beda * beda;
+      if (v > maks) { maks = v; t = i; }
+    }
+    return t;
+  }
+  /* Foto kertas: bagi tiap titik dengan kecerahan kertas di sekitarnya, supaya bayangan hilang dan tinta pudar menebal */
+  function ratakanCahaya(px, w, h) {
+    const K = Math.max(8, Math.round(w / 40)), gw = Math.ceil(w / K), gh = Math.ceil(h / K);
+    const petak = new Float32Array(gw * gh);
+    const nilai = [];
+    for (let gy = 0; gy < gh; gy++) for (let gx = 0; gx < gw; gx++) {
+      nilai.length = 0;
+      for (let y = gy * K; y < Math.min(h, gy * K + K); y += 2) for (let x = gx * K; x < Math.min(w, gx * K + K); x += 2) nilai.push(px[(y * w + x) * 4]);
+      nilai.sort((a, b) => a - b);
+      petak[gy * gw + gx] = nilai[Math.floor(nilai.length * 0.85)] || 1;
+    }
+    const at = (x, y) => petak[Math.max(0, Math.min(gh - 1, y)) * gw + Math.max(0, Math.min(gw - 1, x))];
+    for (let y = 0; y < h; y++) {
+      const fy = (y + 0.5) / K - 0.5, y0 = Math.floor(fy), ty = fy - y0;
+      for (let x = 0; x < w; x++) {
+        const fx = (x + 0.5) / K - 0.5, x0 = Math.floor(fx), tx = fx - x0;
+        const latar = (at(x0, y0) * (1 - tx) + at(x0 + 1, y0) * tx) * (1 - ty) + (at(x0, y0 + 1) * (1 - tx) + at(x0 + 1, y0 + 1) * tx) * ty;
+        const i = (y * w + x) * 4, r = px[i] / Math.max(latar, 1);
+        px[i] = px[i + 1] = px[i + 2] = Math.max(0, Math.min(255, (r - 0.35) / 0.55 * 255));
+      }
+    }
+  }
+
   /* Gambar -> kanvas abu-abu; tangkapan layar mode gelap dibalik jadi teks gelap di latar terang */
-  async function siapkanGambar(file) {
+  async function siapkanGambar(file, lebarFoto) {
     let src;
     if (root.createImageBitmap) {
       try { src = await createImageBitmap(file); } catch (e) { src = null; }
@@ -289,11 +412,17 @@
     const actx = a.getContext('2d', { willReadFrequently: true });
     actx.drawImage(src, 0, 0, aw, ah);
     const ap = actx.getImageData(0, 0, aw, ah).data;
-    const terang = new Uint8Array(aw * ah); let gelap = 0;
+    const terang = new Uint8Array(aw * ah), kecil = new Uint8Array(aw * ah), hist = new Array(256).fill(0); let gelap = 0;
     for (let k = 0, i = 0; i < ap.length; i += 4, k++) {
       const y = 0.299 * ap[i] + 0.587 * ap[i + 1] + 0.114 * ap[i + 2];
-      if (y < 60) gelap++; if (y > 130) terang[k] = 1;
+      if (y < 60) gelap++;
+      if (y > 130) terang[k] = 1;
+      // Kanal terkecil: kertas putih tetap tinggi walau kena bayangan, meja kayu (cokelat) rendah
+      hist[kecil[k] = Math.min(ap[i], ap[i + 1], ap[i + 2])]++;
     }
+    const foto = Math.max.apply(null, hist) < aw * ah * 0.2; // tangkapan layar didominasi satu warna persis
+    const batas = foto ? Math.min(130, otsu(hist, aw * ah)) : 0;
+    if (foto) for (let k = 0; k < kecil.length; k++) terang[k] = kecil[k] > batas ? 1 : 0;
     const balik = gelap / (aw * ah) > 0.6; // layar mode gelap: hampir semuanya gelap
     let sx = 0, sy = 0, sw = W0, sh = H0;
     if (!balik) {
@@ -312,7 +441,7 @@
         sw = Math.min(W0, (x1 + mx) * k) - sx; sh = Math.min(H0, (y1 + my) * k) - sy;
       }
     }
-    const skala = Math.min(sw < 900 ? 900 / sw : 1400 / Math.max(sw, 1400), 3);
+    const skala = Math.min(lebarFoto ? lebarFoto / sw : sw < 900 ? 900 / sw : 1400 / Math.max(sw, 1400), 3);
     const w = Math.round(sw * skala), h = Math.round(sh * skala);
     const c = document.createElement('canvas');
     c.width = w; c.height = h;
@@ -323,6 +452,8 @@
       const y = 0.299 * px[i] + 0.587 * px[i + 1] + 0.114 * px[i + 2];
       px[i] = px[i + 1] = px[i + 2] = balik ? 255 - y : y;
     }
+    c.foto = foto && !balik;
+    if (c.foto) ratakanCahaya(px, w, h);
     ctx.putImageData(data, 0, 0);
     return c;
   }
@@ -331,11 +462,23 @@
   async function bacaGambar(file, onProgres) {
     clearTimeout(timerTidur);
     laporProgres = onProgres || (() => {});
-    const [w, kanvas] = await Promise.all([siapkanPekerja(), siapkanGambar(file)]);
-    const hasil = await w.recognize(kanvas, {}, { text: true, blocks: true });
+    const w = await siapkanPekerja();
+    const baca = async (lebarFoto) => {
+      const kanvas = await siapkanGambar(file, lebarFoto);
+      const hasil = await w.recognize(kanvas, {}, { text: true, blocks: true });
+      if (kanvas.foto) betulkanNol(hasil.data, kanvas);
+      return { foto: kanvas.foto, teks: teksTanpaSenKecil(hasil.data, kanvas.foto) || hasil.data.text || '' };
+    };
+    let hasil = await baca();
+    if (hasil.foto) {
+      // Total kosong atau janggal ("58.588")? Baca sekali lagi lebih besar, pakai yang lebih meyakinkan
+      const nilai = (t) => { const r = uraiStruk(t, new Date().toISOString().slice(0, 10)); return { r, skor: (r.nominal && r.yakin ? 4 : 0) + (r.nominal ? 2 : 0) + (r.nominal && r.nominal % 100 === 0 ? 1 : 0) }; };
+      const n1 = nilai(hasil.teks);
+      if (n1.skor < 3) { const ulang = await baca(1900); if (nilai(ulang.teks).skor > n1.skor) hasil = ulang; }
+    }
     // Lepas memori bila 2 menit tidak dipakai
     timerTidur = setTimeout(() => { if (pekerja) { pekerja.then((x) => x.terminate()).catch(() => {}); pekerja = null; } }, 120000);
-    return teksTanpaSenKecil(hasil.data) || hasil.data.text || '';
+    return hasil.teks;
   }
 
   /* Banyak aplikasi bank menulis sen dengan huruf kecil ("Rp 5.000,00" dengan ",00" mini). Pembaca teks
@@ -366,16 +509,41 @@
     if (n >= 1 && n <= 3 && adaBesar(i + 1)) return potong(i + 1);
     return word.text;
   }
-  function teksTanpaSenKecil(data) {
+  /* Angka 0 bercoret/bertitik khas mesin kasir sering terbaca 8. Pinggang angka 8 menjorok ke dalam, sisi angka 0 lurus.
+     Ambang 0,12 dari pengukuran 300 angka di 5 jenis huruf: 82% nol pulih, <1% angka 8 asli berubah. */
+  function sebenarnyaNol(px, W, b) {
+    const tinta = (x, y) => px[(y * W + x) * 4] < 128;
+    let l = 1e9, r = -1, t = 1e9, u = -1;
+    for (let y = b.y0; y < b.y1; y++) for (let x = b.x0; x < b.x1; x++) if (tinta(x, y)) { l = Math.min(l, x); r = Math.max(r, x); t = Math.min(t, y); u = Math.max(u, y); }
+    const w = r - l + 1, h = u - t + 1;
+    if (w < 6 || h < 12) return false;
+    const inset = [0.46, 0.5, 0.54].map((f) => {
+      const y = Math.round(t + f * (h - 1)); let a = l, c = r;
+      while (a <= r && !tinta(a, y)) a++;
+      while (c >= l && !tinta(c, y)) c--;
+      return (a - l + r - c) / w;
+    }).sort((x, y) => x - y);
+    return inset[1] <= 0.12;
+  }
+  function betulkanNol(data, kanvas) {
+    const W = kanvas.width, px = kanvas.getContext('2d').getImageData(0, 0, W, kanvas.height).data;
+    (data.blocks || []).forEach((bl) => bl.paragraphs.forEach((pa) => pa.lines.forEach((ln) => ln.words.forEach((w) => {
+      if (!/\d/.test(w.text) || !w.symbols) return;
+      w.symbols.forEach((x) => { if (x.text === '8' && sebenarnyaNol(px, W, x.bbox)) x.text = '0'; });
+      w.text = w.symbols.map((x) => x.text).join('');
+    }))));
+  }
+  function teksTanpaSenKecil(data, foto) {
     if (!data || !data.blocks || !data.blocks.length) return '';
     const baris = [];
     data.blocks.forEach((bl) => (bl.paragraphs || []).forEach((pa) => (pa.lines || []).forEach((ln) => {
+      if (foto && ln.confidence < 35 && !/\d/.test(ln.text || '')) return; // coretan/tepi meja yang terbaca huruf
       baris.push((ln.words || []).map((w) => (/\d/.test(w.text) && w.symbols ? buangSenKecil(w) : w.text)).join(' '));
     })));
     return baris.join('\n');
   }
 
-  const VERSI = 3;
+  const VERSI = 6;
   const api = { VERSI, keAngka, uraiStruk, tebakKategori, cariKembar, bacaGambar, siapkanPekerja };
   if (typeof module !== 'undefined') module.exports = api;
   root.Struk = api;

@@ -96,6 +96,7 @@ body.gulir::before{opacity:1}
 
 .chips{display:flex;gap:8px;overflow-x:auto;scrollbar-width:none;margin:0 -18px;padding:2px 18px}
 .chips::-webkit-scrollbar{display:none}
+[data-period] .chip{padding:0 12px}
 .chip{flex:none;min-height:40px;padding:0 15px;border-radius:999px;border:1px solid var(--line);
   background:var(--card);font-weight:600;font-size:13.5px;color:var(--text2);transition:background .18s,color .18s,border-color .18s}
 .chip[aria-pressed="true"],.chip.on{background:var(--text);color:var(--bg);border-color:var(--text)}
@@ -371,6 +372,7 @@ th{font-weight:600;color:var(--muted);border-top:0}
     <div class="card hero block">
       <div class="label" id="heroLabel">Saldo bersih</div>
       <div class="saldo num" id="heroSaldo">Rp 0</div>
+      <p class="sub" id="heroDinas" style="margin:-10px 0 14px" hidden></p>
       <div class="duo">
         <div class="mini"><div class="k"><span class="ic in"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M6 13l6 6 6-6"/></svg></span>Pemasukan</div><div class="v num" id="heroIn">Rp 0</div></div>
         <div class="mini"><div class="k"><span class="ic out"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M6 11l6-6 6 6"/></svg></span>Pengeluaran</div><div class="v num" id="heroOut">Rp 0</div></div>
@@ -378,7 +380,7 @@ th{font-weight:600;color:var(--muted);border-top:0}
     </div>
     <div class="card block" id="dinasCard" hidden>
       <div class="row"><h2 class="title">Perjalanan dinas</h2><span class="sub" id="dinasSum"></span></div>
-      <p class="sub" style="margin-top:4px">Tidak dihitung di pengeluaran pribadi.</p>
+      <p class="sub" style="margin-top:4px">Tidak dihitung di pengeluaran pribadi. Mengurangi saldo sampai ditandai cair.</p>
       <div id="dinasList"></div>
     </div>
     <div class="card block" id="insightCard">
@@ -552,6 +554,11 @@ th{font-weight:600;color:var(--muted);border-top:0}
       <button type="button" class="btn small" id="fNewCatAdd">Pakai</button>
     </div>
     <div class="err-text" id="fErrKategori" role="alert"></div>
+    <div id="fCairBox" hidden>
+      <div class="field"><span id="fCairLabel">Perjalanan dinas yang ikut cair</span></div>
+      <div class="sug" id="fCair" role="group" aria-labelledby="fCairLabel" style="margin-top:0"></div>
+      <p class="sub" id="fCairInfo" aria-live="polite" style="margin-top:8px"></p>
+    </div>
     <div id="fDinasBox">
       <div class="field"><span id="fDinasLabel">Perjalanan dinas</span></div>
       <div class="sug" id="fDinas" role="group" aria-labelledby="fDinasLabel" style="margin-top:0"></div>

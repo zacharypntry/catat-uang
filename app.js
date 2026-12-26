@@ -45,8 +45,21 @@ function prevRange(p, r, t) {
   const len = daysBetween(r.s, r.e) + 1;
   return { s: addDays(r.s, -len), e: addDays(r.s, -1) };
 }
-/* Pemasukan dihitung bersih setelah persepuluhan (Nominal di sheet tetap jumlah kotor) */
-const bersih = (x) => x.nominal - (x.persepuluhan || 0);
+/* Pemasukan dihitung bersih setelah persepuluhan dan ongkos dinas yang digantinya (Nominal di sheet tetap jumlah kotor) */
+const bersih = (x) => x.nominal - (x.persepuluhan || 0) - (x.ganti || 0);
+/* Isi x.ganti pada pemasukan yang mencairkan perjalanan dinas. Tiap perjalanan dihitung sekali, dan hanya bila statusnya cair
+   (yang belum cair sudah mengurangi saldo sebagai talangan) */
+function isiGanti(list, dinas) {
+  const kecil = (s) => String(s).trim().toLowerCase(), total = {}, sisa = {};
+  dinas.forEach((d) => { if (d.cair) sisa[kecil(d.nama)] = true; });
+  list.forEach((x) => { if (x.dinas) total[kecil(x.dinas)] = (total[kecil(x.dinas)] || 0) + x.nominal; });
+  list.forEach((x) => {
+    if (x.jenis !== 'pemasukan') return;
+    x.ganti = 0;
+    (x.dinasCair || []).map(kecil).forEach((n) => { if (sisa[n]) { x.ganti += total[n] || 0; sisa[n] = false; } });
+  });
+  return list;
+}
 function summarize(list, r) {
   const o = { masuk: 0, keluar: 0, saldo: 0, cat: {}, n: 0 };
   list.forEach((x) => {
@@ -122,7 +135,7 @@ function filterTx(list, f) {
   const q = (f.q || '').trim().toLowerCase();
   return list.filter((x) => {
     if (f.jenis && f.jenis !== 'semua' && x.jenis !== f.jenis) return false;
-    if (f.kat && x.kategori !== f.kat) return false;
+    if (f.kat && x.kategori.toLowerCase() !== f.kat.toLowerCase()) return false;
     if (f.from && x.tanggal < f.from) return false;
     if (f.to && x.tanggal > f.to) return false;
     if (q) {
@@ -166,7 +179,7 @@ const digits = (s) => String(s || '').replace(/\D/g, '').replace(/^0+/, '').slic
 const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
 if (typeof module !== 'undefined') {
-  module.exports = { bersih, iso, toDate, addDays, daysBetween, rp, rpShort, periodRange, prevRange, summarize, buildInsights,
+  module.exports = { bersih, isiGanti, iso, toDate, addDays, daysBetween, rp, rpShort, periodRange, prevRange, summarize, buildInsights,
     catStats, suggest, canonCat, sortTx, filterTx, monthlyTotals, dailyTotals, digits, esc, tglPanjang };
 }
 
@@ -196,9 +209,9 @@ if (typeof document !== 'undefined') (function () {
     syncState: 'idle', charts: {},
     kat: store.get('cu_kat', { pemasukan: [], pengeluaran: [] }),
     katJenis: 'pengeluaran', formKat: '', formKatBaru: [], katSibuk: false,
-    dinas: store.get('cu_dinas', []), formDinas: '', trip: '',
+    dinas: store.get('cu_dinas', []), formDinas: '', formCair: [], trip: '',
   };
-  const all = () => S.tx.concat(S.pending.map((p) => Object.assign({ pending: true }, p)));
+  const all = () => isiGanti(S.tx.concat(S.pending.map((p) => Object.assign({ pending: true }, p))), S.dinas);
   /* Pengeluaran dinas tidak dihitung sebagai pengeluaran pribadi (uangnya nanti diganti) */
   const pribadi = () => all().filter((x) => !x.dinas);
   let peringatanSimpan = false;
@@ -249,6 +262,20 @@ if (typeof document !== 'undefined') (function () {
       const tx = await api('list', null, cfg);
       return { transaksi: tx, kategori: katDariRiwayat(tx) };
     }
+  }
+  /* Pasang data dari server. "makan" yang diketik di Sheets disatukan dengan kategori "Makan" */
+  function terapkan(data) {
+    S.kat = data.kategori; S.dinas = data.dinas || [];
+    const baku = {};
+    const kunci = (j, k) => j + '|' + k.toLowerCase();
+    ['pemasukan', 'pengeluaran'].forEach((j) => daftarKat(j).forEach((k) => { baku[kunci(j, k)] = k; }));
+    S.tx = data.transaksi.map((x) => {
+      const k = kunci(x.jenis, x.kategori);
+      if (!baku[k]) baku[k] = x.kategori;
+      return Object.assign(x, { kategori: baku[k] });
+    });
+    S.hasCache = true; S.lastSync = Date.now();
+    persist(); store.set('cu_last', S.lastSync);
   }
 
   /* ---------- Ikon ---------- */
@@ -321,11 +348,13 @@ if (typeof document !== 'undefined') (function () {
     try {
       res = await fetch(cfg.url, {
         method: 'POST', redirect: 'follow',
+        /* sinyal macet: berhenti setelah 60 detik; aman diulang karena ID-nya sama */
+        signal: window.AbortSignal && AbortSignal.timeout ? AbortSignal.timeout(60000) : undefined,
         headers: { 'Content-Type': 'text/plain;charset=utf-8' },
         body: JSON.stringify(Object.assign({ token: cfg.token, action: action }, data || {})),
       });
     } catch (e) {
-      const err = new Error('Tidak ada koneksi internet.'); err.offline = true; throw err;
+      const err = new Error(e.name === 'TimeoutError' ? 'Koneksi terlalu lambat.' : 'Tidak ada koneksi internet.'); err.offline = true; throw err;
     }
     let j;
     try { j = await res.json(); } catch (e) {
@@ -344,12 +373,19 @@ if (typeof document !== 'undefined') (function () {
   function flush() {
     if (flushing) return flushing;
     flushing = (async () => {
-      while (S.pending.length) {
-        const p = S.pending[0];
-        const saved = await api('add', p);
+      let i = 0, gagal = null;
+      while (i < S.pending.length) {
+        const p = S.pending[i];
+        let saved;
+        try { saved = await api('add', p); } catch (e) {
+          if (e.offline || e.auth) throw e;
+          gagal = gagal || e; i++; continue; /* ditolak: lewati dulu, kirim yang lain */
+        }
+        if (p.dinasCair && p.dinasCair.length && !saved.dinasCair) toast('Perjalanan dinas belum ikut cair: Code.gs di Apps Script perlu diperbarui.', 'warn', 7000);
         if (saved.strukGagal) { toast(saved.strukGagal, 'warn'); delete saved.strukGagal; }
         S.pending = S.pending.filter((q) => q.id !== p.id); S.tx.push(saved); mut++; persist();
       }
+      if (gagal) throw gagal;
     })().finally(() => { flushing = null; });
     return flushing;
   }
@@ -359,14 +395,15 @@ if (typeof document !== 'undefined') (function () {
     if (!S.cfg || syncing) return;
     syncing = true; setSync('loading');
     try {
-      await flush();
+      /* Satu transaksi yang ditolak server tidak menghalangi pemuatan data */
+      let gagal = null;
+      await flush().catch((e) => { if (e.offline || e.auth) throw e; gagal = e; });
       let data, seen;
       let putaran = 0;
       do { seen = mut; data = await muatSemua(); } while (seen !== mut && ++putaran < 3);
-      S.tx = data.transaksi; S.kat = data.kategori; S.dinas = data.dinas || [];
-      S.hasCache = true; S.lastSync = Date.now();
-      persist(); store.set('cu_last', S.lastSync);
-      setSync('ok');
+      terapkan(data);
+      setSync(gagal ? 'err' : 'ok');
+      if (gagal) toast('Ada transaksi yang ditolak: ' + gagal.message + ' Buka transaksinya untuk memperbaiki.', 'warn');
     } catch (e) {
       if (e.auth) { syncing = false; showGate(e.message); return; }
       setSync('err');
@@ -403,7 +440,7 @@ if (typeof document !== 'undefined') (function () {
     try {
       const data = await muatSemua({ url: url, token: token });
       S.cfg = { url: url, token: token }; store.set('cu_cfg', S.cfg);
-      S.tx = data.transaksi; S.kat = data.kategori; S.dinas = data.dinas || []; S.hasCache = true; S.lastSync = Date.now(); persist(); store.set('cu_last', S.lastSync);
+      terapkan(data);
       $('gPass').value = '';
       showApp(); setSync('ok'); toast('Terhubung ke spreadsheet', 'ok');
       if (antrianStruk) { const a = antrianStruk; antrianStruk = null; isiDariStruk(a.file, a.teks); }
@@ -420,9 +457,25 @@ if (typeof document !== 'undefined') (function () {
     $('gUrl').value = ''; showGate('');
   };
 
+  /* ---------- Tombol kembali Android ----------
+     Satu entri riwayat dipasang saat ada lembar/tab terbuka; "kembali" menutupnya, bukan keluar dari aplikasi. */
+  function jagaMundur() {
+    if (!(history.state && history.state.arta)) history.pushState({ arta: 1 }, '');
+  }
+  window.addEventListener('popstate', () => {
+    const buka = (id) => $(id).classList.contains('show');
+    if (!$('viewer').hidden) $('viewer').hidden = true;
+    else if (dialogDone) closeDialog(false);
+    else if (buka('sheet')) closeForm();
+    else if (buka('tripSheet')) closeTrip();
+    else if (!$('app').hidden && S.view !== 'beranda') go('beranda');
+    else return;
+    if (buka('sheet') || buka('tripSheet') || S.view !== 'beranda') jagaMundur();
+  });
+
   /* ---------- Navigasi ---------- */
   function go(view) {
-    S.view = view;
+    S.view = view; if (view !== 'beranda') jagaMundur();
     ['beranda', 'riwayat', 'analisis', 'atur'].forEach((v) => { $('v-' + v).hidden = v !== view; });
     document.querySelectorAll('.tab').forEach((t) => {
       if (t.dataset.go === view) t.setAttribute('aria-current', 'page'); else t.removeAttribute('aria-current');
@@ -439,7 +492,7 @@ if (typeof document !== 'undefined') (function () {
   $('sSync').onclick = () => sync(false);
 
   /* ---------- Pilihan periode (dipakai Beranda & Analisis) ---------- */
-  const PERIODS = [['hari', 'Hari ini'], ['minggu', 'Minggu ini'], ['bulan', 'Bulan ini'], ['custom', 'Pilih tanggal']];
+  const PERIODS = [['hari', 'Hari ini'], ['minggu', 'Minggu ini'], ['bulan', 'Bulan ini'], ['custom', 'Tanggal']];
   function range() { return periodRange(S.period, S.cs, S.ce, today()); }
   function renderPeriod() {
     if (!S.cs) { const r = periodRange('bulan', '', '', today()); S.cs = r.s; S.ce = today(); }
@@ -466,7 +519,7 @@ if (typeof document !== 'undefined') (function () {
   /* ---------- Potongan tampilan ---------- */
   function txRow(x, showDate) {
     const masuk = x.jenis === 'pemasukan';
-    const sub = [showDate ? tglPendek(x.tanggal) : '', x.persepuluhan ? 'persepuluhan ' + rp(x.persepuluhan) : '', x.catatan].filter(Boolean).join(', ');
+    const sub = [showDate ? tglPendek(x.tanggal) : '', x.persepuluhan ? 'persepuluhan ' + rp(x.persepuluhan) : '', x.ganti ? 'ganti ongkos dinas ' + rp(x.ganti) : '', x.catatan].filter(Boolean).join(', ');
     return '<button class="tx" data-id="' + esc(x.id) + '">' +
       '<span class="ic ' + (masuk ? 'in' : 'out') + '">' + (masuk ? I.in : I.out) + '</span>' +
       '<span class="mid"><div class="kat">' + esc(x.kategori) + (x.dinas ? ' <i class="tagd">Dinas</i>' : '') + '</div>' + (sub ? '<div class="cat">' + esc(sub) + '</div>' : '') + '</span>' +
@@ -488,7 +541,11 @@ if (typeof document !== 'undefined') (function () {
     const list = pribadi(), r = range(), sum = summarize(list, r);
     const names = { hari: 'hari ini', minggu: 'minggu ini', bulan: 'bulan ini' };
     $('heroLabel').textContent = 'Saldo bersih ' + (names[S.period] || tglPendek(r.s) + ' sampai ' + tglPendek(r.e));
-    $('heroSaldo').textContent = rp(sum.saldo);
+    /* Talangan dinas mengurangi saldo sampai perjalanannya ditandai cair */
+    const talangan = daftarTrip().filter((d) => !d.cair).reduce((a, d) => a + summarize(d.tx, r).keluar, 0);
+    $('heroSaldo').textContent = rp(sum.saldo - talangan);
+    $('heroDinas').hidden = !talangan;
+    $('heroDinas').textContent = 'Dikurangi talangan dinas ' + rp(talangan);
     $('heroIn').textContent = rp(sum.masuk); $('heroOut').textContent = rp(sum.keluar);
 
     const ins = buildInsights(list, S.period, r, today());
@@ -606,7 +663,7 @@ if (typeof document !== 'undefined') (function () {
     const jn = S.donutJenis, masuk = jn === 'pemasukan';
     const catObj = {}; let total = 0;
     list.forEach((x) => { if (x.jenis === jn && x.tanggal >= r.s && x.tanggal <= r.e) { catObj[x.kategori] = (catObj[x.kategori] || 0) + bersih(x); total += bersih(x); } });
-    const cats = sortedCats(catObj);
+    const cats = sortedCats(catObj).filter((c) => c.total > 0);
     $('aDonutJenis').querySelectorAll('button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.v === jn)));
     $('donutTitle').textContent = (masuk ? 'Pemasukan' : 'Pengeluaran') + ' per kategori';
     $('cDonut').setAttribute('aria-label', 'Grafik donat ' + jn + ' per kategori');
@@ -744,7 +801,7 @@ if (typeof document !== 'undefined') (function () {
     }
   };
 
-  const VERSI_APP = '1.11';
+  const VERSI_APP = '1.17';
   function renderAtur() {
     $('sVersi').textContent = 'Versi aplikasi ' + VERSI_APP + ', pembaca struk ' + (window.Struk ? window.Struk.VERSI || 1 : '-') + '.';
     renderKatAdmin();
@@ -842,7 +899,7 @@ if (typeof document !== 'undefined') (function () {
   $('dinasList').onclick = (e) => { const b = e.target.closest('[data-trip]'); if (b) openTrip(b.dataset.trip); };
 
   function openTrip(nama) {
-    S.trip = nama; renderTrip();
+    S.trip = nama; renderTrip(); jagaMundur();
     $('scrim').classList.add('show'); $('tripSheet').classList.add('show'); $('tripSheet').scrollTop = 0;
   }
   function closeTrip() {
@@ -881,12 +938,16 @@ if (typeof document !== 'undefined') (function () {
   };
   $('tGanti').onclick = async () => {
     const lama = S.trip;
-    const baru = await confirmBox('Ganti nama perjalanan', 'Pengeluaran di perjalanan ini ikut berganti nama.', 'Simpan', { input: lama, danger: false });
+    const isian = await confirmBox('Ganti nama perjalanan', 'Pengeluaran di perjalanan ini ikut berganti nama.', 'Simpan', { input: lama, danger: false });
+    const baru = isian && isian.replace(/;/g, ',');
     if (!baru || baru === lama) return;
     aksiTrip($('tGanti'), async () => {
       const r = await api('ubahDinas', { nama: lama, baru: baru });
       S.dinas = r.dinas;
-      S.tx.concat(S.pending).forEach((x) => { if (samaKat(x.dinas || '', lama)) x.dinas = baru; });
+      S.tx.concat(S.pending).forEach((x) => {
+        if (samaKat(x.dinas || '', lama)) x.dinas = baru;
+        if (x.dinasCair) x.dinasCair = x.dinasCair.map((n) => (samaKat(n, lama) ? baru : n));
+      });
       S.trip = baru; toast('Nama perjalanan diganti', 'ok');
     });
   };
@@ -914,12 +975,42 @@ if (typeof document !== 'undefined') (function () {
       const v = await confirmBox('Perjalanan dinas baru', 'Beri nama yang mudah dikenali, misal "Balikpapan 8-11 Des".', 'Pakai', { input: '', danger: false });
       if (!v) return;
       const ada = daftarTrip().find((t) => samaKat(t.nama, v));
-      S.formDinas = ada ? ada.nama : v.slice(0, 60); renderFormDinas();
+      S.formDinas = ada ? ada.nama : v.replace(/;/g, ',').slice(0, 60); renderFormDinas();
       return;
     }
     const b = e.target.closest('[data-dinas]'); if (!b) return;
     S.formDinas = b.dataset.dinas; renderFormDinas();
   };
+
+  /* Form pemasukan: perjalanan mana yang ikut cair. Yang sudah dicairkan pemasukan lain tidak ditawarkan. */
+  const adaDi = (daftar, n) => (daftar || []).some((m) => samaKat(m, n));
+  const ongkosCair = () => daftarTrip().reduce((a, t) => a + (adaDi(S.formCair, t.nama) ? t.total : 0), 0);
+  /* 10% dari nominal setelah dikurangi ongkos dinas yang digantinya (server menghitung dengan cara yang sama) */
+  const persepuluhan = (nominal) => Math.round(Math.max(0, nominal - ongkosCair()) / 10);
+  function renderFormCair() {
+    const lain = all().filter((x) => x.jenis === 'pemasukan' && !(S.editing && x.id === S.editing.id));
+    const trips = daftarTrip().filter((t) => t.total && !lain.some((x) => adaDi(x.dinasCair, t.nama)))
+      .sort((a, b) => a.cair - b.cair || b.akhir.localeCompare(a.akhir));
+    $('fCairBox').hidden = S.formJenis !== 'pemasukan' || !trips.length;
+    $('fCair').innerHTML = trips.map((t) => '<button type="button" class="chip' + (adaDi(S.formCair, t.nama) ? ' on' : '') + '" data-cair="' + esc(t.nama) +
+      '" aria-pressed="' + adaDi(S.formCair, t.nama) + '">' + esc(t.nama) + ' · ' + rp(t.total) + '</button>').join('');
+    const ongkos = ongkosCair(); infoPotong();
+    $('fCairInfo').textContent = ongkos ? 'Ditandai cair. ' + rp(ongkos) + ' dari nominal ini dianggap pengganti ongkos, jadi tidak dihitung 2x.'
+      : 'Pilih bila pemasukan ini mengganti ongkos perjalanan dinas.';
+  }
+  $('fCair').onclick = (e) => {
+    const b = e.target.closest('[data-cair]'); if (!b) return;
+    const n = b.dataset.cair;
+    S.formCair = adaDi(S.formCair, n) ? S.formCair.filter((m) => !samaKat(m, n)) : S.formCair.concat([n]);
+    renderFormCair();
+  };
+  /* Samakan status cair di HP dengan yang dilakukan server saat pemasukan disimpan/dihapus */
+  function sesuaikanCair(lama, baru) {
+    S.dinas = S.dinas.map((d) => {
+      const dulu = adaDi(lama, d.nama), kini = adaDi(baru, d.nama);
+      return dulu === kini ? d : { nama: d.nama, cair: kini };
+    });
+  }
 
   function render() {
     if ($('app').hidden) return;
@@ -936,7 +1027,7 @@ if (typeof document !== 'undefined') (function () {
       !S.formKatBaru.some((k) => samaKat(k, S.formKat))) S.formKat = '';
     S.formJenis = j;
     $('fJenis').querySelectorAll('button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.v === j)));
-    renderSug(); renderFormDinas();
+    renderSug(); renderFormDinas(); renderFormCair();
     $('fPotongBox').hidden = j !== 'pemasukan'; infoPotong();
   }
   function renderSug() {
@@ -991,12 +1082,12 @@ if (typeof document !== 'undefined') (function () {
 
   let formTerbuka = false; /* cegah ketuk ganda pada Simpan membuat dua transaksi */
   function openForm(x, tanpaFokus) {
-    S.editing = x; formTerbuka = true;
+    S.editing = x; formTerbuka = true; jagaMundur();
     disentuh.clear(); resetStruk();
     $('fStrukBtn').hidden = $('fKameraBtn').hidden = !!x;
     $('fTitle').textContent = x ? 'Ubah transaksi' : 'Tambah transaksi';
     $('fNominal').value = x ? Number(x.nominal).toLocaleString('id-ID') : '';
-    S.formKat = x ? x.kategori : ''; S.formKatBaru = []; S.formDinas = x ? (x.dinas || '') : '';
+    S.formKat = x ? x.kategori : ''; S.formKatBaru = []; S.formDinas = x ? (x.dinas || '') : ''; S.formCair = x ? (x.dinasCair || []).slice() : [];
     $('fPotong').checked = x ? x.persepuluhan > 0 : store.get('cu_potong', false);
     $('fNewCat').hidden = true; $('fKategoriBaru').value = '';
     $('fCatatan').value = x ? (x.catatan || '') : '';
@@ -1028,11 +1119,11 @@ if (typeof document !== 'undefined') (function () {
     clearErrors(); infoPotong();
   };
   function infoPotong() {
-    const n = Number(digits($('fNominal').value)) || 0;
+    const n = Number(digits($('fNominal').value)) || 0, p = persepuluhan(n), ongkos = ongkosCair();
     $('fPotongInfo').textContent = $('fPotong').checked && n
-      ? 'Persepuluhan ' + rp(Math.round(n / 10)) + ', diterima ' + rp(n - Math.round(n / 10)) : 'Nominal yang diisi adalah jumlah sebelum dipotong.';
+      ? 'Persepuluhan ' + rp(p) + (ongkos ? ' (10% dari ' + rp(Math.max(0, n - ongkos)) + ' setelah ongkos dinas)' : ', diterima ' + rp(n - p)) : 'Nominal yang diisi adalah jumlah sebelum dipotong.';
   }
-  $('fPotong').onchange = () => { store.set('cu_potong', $('fPotong').checked); infoPotong(); };
+  $('fPotong').onchange = () => { if (!S.editing) store.set('cu_potong', $('fPotong').checked); infoPotong(); };
   $('fNominal').onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); $('fNominal').blur(); } };
   $('fKategoriBaru').oninput = () => { $('fErrKategori').textContent = ''; };
   $('fKategoriBaru').onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); pakaiKatBaru(); } };
@@ -1097,6 +1188,9 @@ if (typeof document !== 'undefined') (function () {
     } else if (kurang.length) {
       $('fStrukTeksBtn').hidden = !teksTerbaca;
       statusStruk(kurang.join(' dan ') + ' belum terbaca', (d.tanggal ? '' : 'Tanggal diisi hari ini. ') + 'Ketuk gambar untuk melihat buktinya.', null, true);
+    } else if (!d.yakin) {
+      $('fStrukTeksBtn').hidden = !teksTerbaca;
+      statusStruk('Terisi, cek nominalnya', 'Totalnya tidak bisa dicocokkan dengan angka lain di struk. Ketuk gambar untuk membandingkan.', null, true);
     } else {
       statusStruk('Terisi dari bukti transaksi', kat ? 'Kategori "' + kat + '" seperti transaksi sebelumnya. Periksa lalu simpan.' : 'Tinggal pilih kategori, lalu simpan.', null, false);
     }
@@ -1159,8 +1253,9 @@ if (typeof document !== 'undefined') (function () {
     const item = { jenis: S.formJenis, tanggal: tanggal, nominal: nominal,
       kategori: bakuKat(S.formJenis, kategoriRaw), catatan: $('fCatatan').value.trim(),
       dinas: S.formJenis === 'pengeluaran' ? S.formDinas : '',
+      dinasCair: S.formJenis === 'pemasukan' ? S.formCair : [],
       potong: S.formJenis === 'pemasukan' && $('fPotong').checked };
-    item.persepuluhan = item.potong ? Math.round(nominal / 10) : 0;
+    item.persepuluhan = item.potong ? persepuluhan(nominal) : 0;
     tambahKatLokal(item.jenis, item.kategori);
     if (item.dinas && !S.dinas.some((d) => samaKat(d.nama, item.dinas))) S.dinas = S.dinas.concat([{ nama: item.dinas, cair: false }]);
 
@@ -1169,6 +1264,7 @@ if (typeof document !== 'undefined') (function () {
       if (flushing) await flushing.catch(() => {});
       const i = S.pending.findIndex((p) => p.id === S.editing.id);
       if (i !== -1) {
+        sesuaikanCair(S.pending[i].dinasCair, item.dinasCair);
         S.pending[i] = Object.assign({ id: S.editing.id, struk: S.pending[i].struk }, item); mut++; persist();
         closeForm(); render(); toast('Perubahan tersimpan. Akan dikirim saat online.', 'ok');
         if (navigator.onLine) sync(true);
@@ -1182,8 +1278,9 @@ if (typeof document !== 'undefined') (function () {
       try {
         const saved = await api('update', Object.assign({ id: old.id, jenisAsal: old.jenis }, item));
         const i = S.tx.findIndex((t) => t.id === old.id);
-        if (i !== -1) S.tx[i] = saved; mut++; persist();
-        closeForm(); render(); toast('Perubahan tersimpan', 'ok');
+        if (i !== -1) S.tx[i] = saved; sesuaikanCair(old.dinasCair, saved.dinasCair); mut++; persist();
+        if (S.editing === old) closeForm(); /* bisa jadi form lain sudah dibuka selagi menyimpan */
+        render(); toast('Perubahan tersimpan', 'ok');
       } catch (err) {
         if (err.auth) { showGate(err.message); return; }
         btn.disabled = false; btn.textContent = 'Simpan perubahan';
@@ -1196,7 +1293,7 @@ if (typeof document !== 'undefined') (function () {
     item.id = newId();
     const kecil = strukKecil; formTerbuka = false; /* tunggu gambar tanpa membuka celah ketuk ganda */
     if (kecil) { const g = await kecil; if (g) item.struk = g; }
-    S.pending.push(item); persist();
+    S.pending.push(item); sesuaikanCair([], item.dinasCair); persist();
     closeForm(); render();
     try {
       await flush();
@@ -1214,14 +1311,14 @@ if (typeof document !== 'undefined') (function () {
       if (!(await confirmBox('Hapus transaksi ini?', x.kategori + ' ' + rp(x.nominal) + ' belum terkirim dan akan dihapus dari HP ini.', 'Hapus'))) return;
       if (flushing) await flushing.catch(() => {});
       if (S.pending.some((p) => p.id === x.id)) {
-        S.pending = S.pending.filter((p) => p.id !== x.id); mut++; persist();
+        S.pending = S.pending.filter((p) => p.id !== x.id); sesuaikanCair(x.dinasCair, []); mut++; persist();
         closeForm(); render(); toast('Transaksi dihapus', 'ok');
         return;
       }
       /* sudah terkirim sementara itu: hapus juga dari spreadsheet */
       try {
         await api('delete', { id: x.id, jenis: x.jenis });
-        S.tx = S.tx.filter((t) => t.id !== x.id); mut++; persist();
+        S.tx = S.tx.filter((t) => t.id !== x.id); sesuaikanCair(x.dinasCair, []); mut++; persist();
         closeForm(); render(); toast('Transaksi dihapus', 'ok');
       } catch (err) {
         if (err.auth) { showGate(err.message); return; }
@@ -1233,8 +1330,8 @@ if (typeof document !== 'undefined') (function () {
     const btn = $('fDelete'); btn.disabled = true; btn.textContent = 'Menghapus…';
     try {
       await api('delete', { id: x.id, jenis: x.jenis });
-      S.tx = S.tx.filter((t) => t.id !== x.id); mut++; persist();
-      closeForm(); render(); toast('Transaksi dihapus', 'ok');
+      S.tx = S.tx.filter((t) => t.id !== x.id); sesuaikanCair(x.dinasCair, []); mut++; persist();
+      if (S.editing === x) closeForm(); render(); toast('Transaksi dihapus', 'ok');
     } catch (err) {
       if (err.auth) { showGate(err.message); return; }
       toast('Gagal menghapus. ' + err.message, 'warn');
