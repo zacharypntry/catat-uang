@@ -189,8 +189,11 @@ body.gulir::before{opacity:1}
 .iconbtn{width:50px;height:50px;border-radius:14px;border:1px solid var(--line);background:var(--bg-soft);display:grid;place-items:center;position:relative;flex:none}
 .iconbtn svg{width:20px;height:20px}
 .iconbtn .count{position:absolute;top:-5px;right:-5px;min-width:19px;height:19px;border-radius:10px;background:var(--a1);color:#fff;font-size:11px;font-weight:700;display:grid;place-items:center;padding:0 5px}
-.filters{display:grid;gap:12px;margin-top:12px}
-.two{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.filters{display:grid;grid-template-columns:minmax(0,1fr);gap:12px;margin-top:12px}
+.two{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.htotal{padding:10px 0 14px;border-bottom:1px solid var(--line)}
+.htotal .besar{display:block;font-size:26px;font-weight:800;letter-spacing:-.02em;margin:2px 0 4px}
+.htotal .in{color:var(--in)} .htotal .out{color:var(--out)}
 .two .field{margin-top:0}
 
 /* ============ Analisis ============ */
@@ -405,7 +408,7 @@ th{font-weight:600;color:var(--muted);border-top:0}
       </div>
       <button class="btn ghost" id="hReset" style="min-height:46px;font-size:14.5px">Hapus semua filter</button>
     </div>
-    <div class="card block" style="margin-top:14px;padding-top:8px"><div id="hList"></div></div>
+    <div class="card block" style="margin-top:14px;padding-top:8px"><div id="hTotal" class="htotal" aria-live="polite" hidden></div><div id="hList"></div></div>
   </section>
 
   <!-- Analisis -->

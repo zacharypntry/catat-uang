@@ -503,6 +503,17 @@ if (typeof document !== 'undefined') (function () {
   }
 
   /* ---------- Riwayat ---------- */
+  /* Total semua transaksi yang cocok dengan filter, termasuk yang belum ditampilkan di daftar */
+  function totalSaring(rows) {
+    const t = summarize(rows, { s: '', e: '9999' });
+    const ada = (j) => rows.some((x) => x.jenis === j), masuk = ada('pemasukan'), keluar = ada('pengeluaran');
+    const dinas = rows.reduce((a, x) => a + (x.dinas ? x.nominal : 0), 0);
+    const baris = (label, v, kls) => '<div class="row"><span class="sub">' + label + '</span><b class="num ' + kls + '">' + v + '</b></div>';
+    return '<div class="row"><span class="sub">' + (masuk && keluar ? 'Selisih' : masuk ? 'Total pemasukan' : 'Total pengeluaran') + '</span><span class="sub">' + rows.length + ' transaksi</span></div>' +
+      '<b class="besar num">' + rp(masuk && keluar ? t.saldo : masuk ? t.masuk : t.keluar) + '</b>' +
+      (masuk && keluar ? baris('Pemasukan', rp(t.masuk), 'in') + baris('Pengeluaran', rp(t.keluar), 'out') : '') +
+      (dinas ? '<p class="sub">Termasuk perjalanan dinas ' + rp(dinas) + '</p>' : '');
+  }
   function renderRiwayat() {
     const list = all(), f = S.hist;
     const cats = [];
@@ -516,7 +527,10 @@ if (typeof document !== 'undefined') (function () {
     $('hCount').hidden = !active; $('hCount').textContent = active;
 
     const rows = sortTx(filterTx(list, f));
-    if (firstLoad()) { $('hList').innerHTML = skeleton(5); return; }
+    const tersaring = !!(active || (f.q || '').trim());
+    $('hTotal').hidden = !(tersaring && rows.length);
+    if (firstLoad()) { $('hTotal').hidden = true; $('hList').innerHTML = skeleton(5); return; }
+    if (tersaring && rows.length) $('hTotal').innerHTML = totalSaring(rows);
     if (!rows.length) {
       $('hList').innerHTML = list.length
         ? emptyBox(I.find, 'Tidak ada yang cocok', 'Coba kata lain atau longgarkan filter.')
@@ -730,7 +744,7 @@ if (typeof document !== 'undefined') (function () {
     }
   };
 
-  const VERSI_APP = '1.10';
+  const VERSI_APP = '1.11';
   function renderAtur() {
     $('sVersi').textContent = 'Versi aplikasi ' + VERSI_APP + ', pembaca struk ' + (window.Struk ? window.Struk.VERSI || 1 : '-') + '.';
     renderKatAdmin();
